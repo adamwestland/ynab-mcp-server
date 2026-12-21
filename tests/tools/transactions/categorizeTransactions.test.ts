@@ -302,6 +302,121 @@ describe('CategorizeTransactionsTool', () => {
       expect(result.proposals[0].proposed_changes.category).toBe('Personal:Bank Fees');
     });
 
+    it('keeps a payee pattern anchored when testing a written memo', async () => {
+      // 2026-12-21: rule ^YNAB$ matched "Entered automatically by YNAB" and a memo
+      // that said "YNAB has no 4-week option": anchors were stripped for the memo.
+      const rulesPath = writeRules([{
+        name: 'YNAB',
+        match: { payee: ['^YNAB$'] },
+        set: { category: 'Software: YNAB' },
+      }]);
+
+      client.getAccountTransactions.mockResolvedValue({
+        transactions: [
+          createMockTransaction({
+            id: 'tx-adjust',
+            payee_name: 'Reconciliation Balance Adjustment',
+            memo: 'Entered automatically by YNAB',
+            category_id: null,
+            category_name: 'Uncategorized',
+            approved: false,
+          }),
+          createMockTransaction({
+            id: 'tx-memo-is-payee',
+            payee_name: 'Some Generic Name',
+            memo: 'YNAB',
+            category_id: null,
+            category_name: 'Uncategorized',
+            approved: false,
+          }),
+        ],
+        server_knowledge: 1,
+      });
+
+      const result = await tool.execute({
+        budget_id: 'test-budget',
+        rules_path: rulesPath,
+        account_id: 'test-account',
+        dry_run: true,
+      }) as any;
+
+      expect(result.proposals.map((p: any) => p.transaction_id)).toEqual(['tx-memo-is-payee']);
+    });
+
+    it('relaxes anchors against the memo when the row has no payee', async () => {
+      const rulesPath = writeRules([{
+        name: 'LCBO',
+        match: { payee: ['^LCBO$'] },
+        set: { category: 'Food:Booze' },
+      }]);
+
+      client.getAccountTransactions.mockResolvedValue({
+        transactions: [
+          createMockTransaction({
+            id: 'tx-raw',
+            payee_name: null,
+            memo: 'LCBO/RAO #0164, TORONTO, ON',
+            category_id: null,
+            category_name: 'Uncategorized',
+            approved: false,
+          }),
+        ],
+        server_knowledge: 1,
+      });
+
+      const result = await tool.execute({
+        budget_id: 'test-budget',
+        rules_path: rulesPath,
+        account_id: 'test-account',
+        dry_run: true,
+      }) as any;
+
+      expect(result.summary.matched).toBe(1);
+    });
+
+    it('skips scheduled forecasts and off-budget accounts', async () => {
+      const rulesPath = writeRules([{
+        name: 'Catch All',
+        match: { payee: ['.*'] },
+        set: { category: 'Misc' },
+      }]);
+
+      client.getAccounts.mockResolvedValue({
+        accounts: [
+          { id: 'on-acct', on_budget: true },
+          { id: 'lira', on_budget: false },
+        ],
+        server_knowledge: 1,
+      });
+      client.getTransactions.mockResolvedValue({
+        transactions: [
+          createMockTransaction({
+            id: '958daaa6-30ae-47ce-bcc4-84f5a4164bb1_2026-12-17',
+            account_id: 'on-acct', payee_name: 'Uber',
+            category_id: null, category_name: 'Uncategorized', approved: false,
+          }),
+          createMockTransaction({
+            id: 'tx-lira', account_id: 'lira', payee_name: 'Starting Balance',
+            category_id: null, category_name: 'Uncategorized', approved: true,
+          }),
+          createMockTransaction({
+            id: 'tx-normal', account_id: 'on-acct', payee_name: 'Coffee Shop',
+            category_id: null, category_name: 'Uncategorized', approved: false,
+          }),
+        ],
+        server_knowledge: 1,
+      });
+
+      const result = await tool.execute({
+        budget_id: 'test-budget',
+        rules_path: rulesPath,
+        dry_run: true,
+      }) as any;
+
+      expect(result.summary.total_candidates).toBe(1);
+      expect(result.proposals.map((p: any) => p.transaction_id)).toEqual(['tx-normal']);
+    });
+
     it('skips transfer transactions', async () => {
       const rulesPath = writeRules([{
         name: 'Catch All',
