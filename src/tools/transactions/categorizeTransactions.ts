@@ -96,10 +96,16 @@ export class CategorizeTransactionsTool extends YnabTool {
       }
 
       // Off-budget (tracking) accounts take no categories: leave their rows alone
-      const accounts = await this.client.getAccounts(input.budget_id);
-      const offBudget = new Set(
-        (accounts?.accounts ?? []).filter(a => a.on_budget === false).map(a => a.id),
-      );
+      // A failed lookup must not abort the run: categorize without the filter
+      let offBudget = new Set<string>();
+      try {
+        const accounts = await this.client.getAccounts(input.budget_id);
+        offBudget = new Set(
+          (accounts?.accounts ?? []).filter(a => a.on_budget === false).map(a => a.id),
+        );
+      } catch {
+        // keep going; off-budget rows simply stay candidates this run
+      }
 
       // Filter to only uncategorized or unapproved, non-transfer transactions
       const candidates = response.transactions.filter(t => {

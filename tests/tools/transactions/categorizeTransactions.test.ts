@@ -417,6 +417,32 @@ describe('CategorizeTransactionsTool', () => {
       expect(result.proposals.map((p: any) => p.transaction_id)).toEqual(['tx-normal']);
     });
 
+    it('still categorizes when the accounts lookup fails', async () => {
+      const rulesPath = writeRules([{
+        name: 'Coffee',
+        match: { payee: ['Coffee'] },
+        set: { category: 'Food' },
+      }]);
+      client.getAccounts.mockRejectedValue(new Error('rate limited'));
+      client.getTransactions.mockResolvedValue({
+        transactions: [
+          createMockTransaction({
+            id: 'tx-1', payee_name: 'Coffee Shop',
+            category_id: null, category_name: 'Uncategorized', approved: false,
+          }),
+        ],
+        server_knowledge: 1,
+      });
+
+      const result = await tool.execute({
+        budget_id: 'test-budget',
+        rules_path: rulesPath,
+        dry_run: true,
+      }) as any;
+
+      expect(result.summary.matched).toBe(1);
+    });
+
     it('skips transfer transactions', async () => {
       const rulesPath = writeRules([{
         name: 'Catch All',
