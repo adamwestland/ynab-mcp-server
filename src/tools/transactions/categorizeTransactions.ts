@@ -59,6 +59,8 @@ interface Proposal {
  *
  * Port of the Python RuleEngine from app/rules.py.
  */
+const SCHEDULED_ID = /_\d{4}-\d{2}-\d{2}$/;
+
 export class CategorizeTransactionsTool extends YnabTool {
   name = 'ynab_categorize_transactions';
   description =
@@ -93,8 +95,23 @@ export class CategorizeTransactionsTool extends YnabTool {
         response = await this.client.getTransactions(input.budget_id, requestOptions);
       }
 
+      // Off-budget (tracking) accounts take no categories: leave their rows alone
+      // A failed lookup must not abort the run: categorize without the filter
+      let offBudget = new Set<string>();
+      try {
+        const accounts = await this.client.getAccounts(input.budget_id);
+        offBudget = new Set(
+          (accounts?.accounts ?? []).filter(a => a.on_budget === false).map(a => a.id),
+        );
+      } catch {
+        // keep going; off-budget rows simply stay candidates this run
+      }
+
       // Filter to only uncategorized or unapproved, non-transfer transactions
       const candidates = response.transactions.filter(t => {
+        // Scheduled forecasts ("<scheduled id>_<date>") are not real rows
+        if (SCHEDULED_ID.test(t.id)) return false;
+        if (offBudget.has(t.account_id)) return false;
         if (t.payee_name?.startsWith('Transfer : ')) return false;
         if (t.transfer_account_id) return false;
         const needsCategory = !t.category_id || t.category_name === 'Uncategorized';
@@ -256,11 +273,17 @@ export class CategorizeTransactionsTool extends YnabTool {
         const payeeText = txn.payee_name || '';
         const memoText = txn.memo || '';
 
+        // A row with a payee keeps the pattern's anchors when the memo is tested:
+        // memos are written prose ("Entered automatically by YNAB") and a relaxed
+        // ^YNAB$ matched them (2026-12-21). A row with no payee is a raw import whose
+        // memo is the bank text, so the relaxed pattern still applies there.
+        const hasPayee = payeeText.trim() !== '';
         for (const pattern of patterns) {
           const relaxedPattern = relaxed(pattern);
+          const memoPattern = hasPayee ? pattern : relaxedPattern;
           try {
-            const re = new RegExp(relaxedPattern, 'i');
-            if (re.test(payeeText) || re.test(memoText)) {
+            if (new RegExp(relaxedPattern, 'i').test(payeeText) ||
+                new RegExp(memoPattern, 'i').test(memoText)) {
               matchesAny = true;
               break;
             }
